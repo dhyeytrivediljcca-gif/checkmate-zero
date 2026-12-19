@@ -1,0 +1,1 @@
+"""Stockfish engine integration package."""
