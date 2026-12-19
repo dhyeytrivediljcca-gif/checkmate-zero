@@ -17,6 +17,7 @@ node_modules
 # Build outputs
 dist
 dist-ssr
+.vite/
 *.local
 *.tsbuildinfo
 

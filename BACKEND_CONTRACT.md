@@ -1,20 +1,20 @@
-# CHECKMATE ZERO — Frontend ↔ Backend API Contract (Proposed MVP)
+# CHECKMATE ZERO — Integrated Frontend ↔ Backend API Contract
 
-This document describes the proposed REST API contract consumed by [`src/services/chessApi.ts`](./src/services/chessApi.ts). Coordinate with the FastAPI + Stockfish backend developer (Shivam) before finalizing schemas.
+This document reflects the live, aligned REST API contract between [`src/services/chessApi.ts`](./src/services/chessApi.ts) and the FastAPI + Stockfish backend in [`backend/app/api/routes/`](./backend/app/api/routes/).
 
 ## Base URL Configuration
 
 Configured in `.env` via Vite:
 
 ```env
-VITE_API_BASE_URL=http://localhost:8000
+VITE_API_BASE_URL=http://127.0.0.1:8000
 ```
 
-> Note: Ensure FastAPI enables CORS (`CORSMiddleware`) for the frontend dev origin (typically `http://localhost:5173`).
+FastAPI CORS allows `FRONTEND_ORIGIN` (default `http://localhost:5173`).
 
 ---
 
-## Proposed Endpoints
+## Live Endpoints
 
 ### 1. Health Check
 `GET /api/v1/health`
@@ -23,7 +23,8 @@ VITE_API_BASE_URL=http://localhost:8000
 ```json
 {
   "status": "ok",
-  "engine": "Stockfish 17"
+  "engine_available": true,
+  "engine_name": "Stockfish 17"
 }
 ```
 
@@ -34,62 +35,52 @@ VITE_API_BASE_URL=http://localhost:8000
 ```json
 {
   "difficulty": "expert",
-  "player_color": "w"
+  "player_color": "white"
 }
 ```
 
 **Response (`200 OK`):**
 ```json
 {
-  "game_id": "optional-session-uuid",
   "fen": "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+  "computer_move": null,
   "status": "playing",
+  "turn": "white",
+  "is_check": false,
+  "winner": null,
+  "termination": null
+}
+```
+
+### 3. Play Human Move & Get Computer Reply
+`POST /api/v1/game/move`
+
+**Request Body** (`fen` is the board **before** the human move, `move` is UCI notation):
+```json
+{
+  "fen": "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+  "move": "e2e4",
   "difficulty": "expert"
 }
 ```
 
-### 3. Request Computer Move
-`POST /api/v1/game/move`
-
-**Request Body:**
-```json
-{
-  "fen": "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1",
-  "difficulty": "expert",
-  "game_id": "optional-session-uuid"
-}
-```
-
-- `difficulty` values sent by frontend: `"easy" | "medium" | "hard" | "expert" | "maximum"`
+- `difficulty`: `"easy" | "medium" | "hard" | "expert" | "maximum"`
 
 **Response (`200 OK`):**
 ```json
 {
-  "move": "e7e5",
+  "human_move": "e2e4",
+  "computer_move": "e7e5",
   "fen": "rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2",
-  "status": "playing"
+  "status": "playing",
+  "turn": "white",
+  "is_check": false,
+  "winner": null,
+  "termination": null
 }
 ```
-
-- `move` must be a valid UCI string (`from` + `to` + optional promotion piece, e.g. `"e7e5"` or `"e7e8q"`).
-- The frontend validates `move` locally via `chess.js` before updating the board.
 
 ### 4. Restart Game
 `POST /api/v1/game/restart`
 
-**Request Body:**
-```json
-{
-  "difficulty": "expert",
-  "game_id": "optional-session-uuid"
-}
-```
-
-**Response (`200 OK`):**
-```json
-{
-  "game_id": "optional-session-uuid",
-  "fen": "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
-  "status": "playing"
-}
-```
+Accepts the same body as `/api/v1/game/start` and returns a fresh starting position.

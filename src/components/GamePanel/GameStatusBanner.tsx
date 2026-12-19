@@ -67,19 +67,26 @@ export function GameStatusBanner({
         <button
           type="button"
           onClick={onRecheckHealth}
-          title="Click to re-check FastAPI backend health"
+          title="Click to re-check FastAPI backend & Stockfish health"
           className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors ${
             backendHealth === 'online'
               ? 'border-[#39B98A]/40 bg-[#39B98A]/10 text-[#8BD8B7]'
-              : backendHealth === 'checking'
-                ? 'border-[#2F4138] bg-[#131A17] text-[#929D96]'
-                : 'border-red-500/35 bg-red-500/10 text-red-300 hover:bg-red-500/20'
+              : backendHealth === 'degraded'
+                ? 'border-amber-500/40 bg-amber-500/10 text-amber-300 hover:bg-amber-500/20'
+                : backendHealth === 'checking'
+                  ? 'border-[#2F4138] bg-[#131A17] text-[#929D96]'
+                  : 'border-red-500/35 bg-red-500/10 text-red-300 hover:bg-red-500/20'
           }`}
         >
           {backendHealth === 'online' ? (
             <>
               <Wifi className="h-3 w-3" />
               {backendEngineLabel} Online
+            </>
+          ) : backendHealth === 'degraded' ? (
+            <>
+              <AlertTriangle className="h-3 w-3" />
+              API Up • Engine Missing
             </>
           ) : backendHealth === 'checking' ? (
             <>

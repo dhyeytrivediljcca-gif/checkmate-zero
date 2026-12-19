@@ -11,10 +11,10 @@ import type {
 
 /**
  * Configurable FastAPI backend URL.
- * Override in `.env` using VITE_API_BASE_URL=http://localhost:8000
+ * Override in `.env` using VITE_API_BASE_URL=http://127.0.0.1:8000
  */
 export const API_BASE_URL =
-  import.meta.env.VITE_API_BASE_URL?.toString().trim() || 'http://localhost:8000';
+  import.meta.env.VITE_API_BASE_URL?.toString().trim() || 'http://127.0.0.1:8000';
 
 const apiClient = axios.create({
   baseURL: API_BASE_URL,
@@ -42,7 +42,7 @@ function normalizeApiError(error: unknown, fallbackMessage: string): ChessApiErr
   }
 
   if (axios.isAxiosError(error)) {
-    const axiosError = error as AxiosError<{ detail?: string; message?: string }>;
+    const axiosError = error as AxiosError<{ detail?: string | Array<{ msg?: string }>; message?: string }>;
     const statusCode = axiosError.response?.status;
 
     if (axiosError.code === 'ECONNABORTED') {
@@ -61,8 +61,13 @@ function normalizeApiError(error: unknown, fallbackMessage: string): ChessApiErr
       );
     }
 
+    const detail = axiosError.response.data?.detail;
     const serverMessage =
-      axiosError.response.data?.detail || axiosError.response.data?.message;
+      typeof detail === 'string'
+        ? detail
+        : Array.isArray(detail) && detail[0]?.msg
+          ? detail[0].msg
+          : axiosError.response.data?.message;
 
     return new ChessApiError(
       serverMessage || `${fallbackMessage} (HTTP ${statusCode})`,
@@ -79,13 +84,17 @@ function normalizeApiError(error: unknown, fallbackMessage: string): ChessApiErr
 }
 
 /**
- * Checks whether the Python FastAPI + Stockfish backend is reachable.
- * Proposed endpoint: GET /api/v1/health
+ * Checks whether the Python FastAPI + Stockfish backend is reachable and ready.
+ * Endpoint: GET /api/v1/health
  */
 export async function checkHealth(): Promise<HealthApiResponse> {
   try {
     const { data } = await apiClient.get<HealthApiResponse>('/api/v1/health');
-    if (!data || typeof data.status !== 'string') {
+    if (
+      !data ||
+      typeof data.status !== 'string' ||
+      typeof data.engine_available !== 'boolean'
+    ) {
       throw new ChessApiError('Invalid health response received from backend.');
     }
     return data;
@@ -95,8 +104,8 @@ export async function checkHealth(): Promise<HealthApiResponse> {
 }
 
 /**
- * Starts a new game session on the backend.
- * Proposed endpoint: POST /api/v1/game/start
+ * Starts a new stateless game session on the backend.
+ * Endpoint: POST /api/v1/game/start
  */
 export async function startGame(
   payload: StartGameRequest
@@ -106,7 +115,7 @@ export async function startGame(
       '/api/v1/game/start',
       payload
     );
-    if (!data || typeof data !== 'object') {
+    if (!data || typeof data.fen !== 'string') {
       throw new ChessApiError('Invalid start game response received from backend.');
     }
     return data;
@@ -116,8 +125,8 @@ export async function startGame(
 }
 
 /**
- * Sends the current board FEN and selected difficulty to get Stockfish's next move.
- * Proposed endpoint: POST /api/v1/game/move
+ * Submits the human move (UCI) + pre-move FEN and selected difficulty to get Stockfish's reply.
+ * Endpoint: POST /api/v1/game/move
  */
 export async function requestComputerMove(
   payload: MoveApiRequest
@@ -130,12 +139,12 @@ export async function requestComputerMove(
 
     if (
       !data ||
-      typeof data.move !== 'string' ||
+      typeof data.human_move !== 'string' ||
       typeof data.fen !== 'string' ||
       typeof data.status !== 'string'
     ) {
       throw new ChessApiError(
-        'Invalid move response format from backend. Expected { move, fen, status }.'
+        'Invalid move response format from backend. Expected MoveResponse schema.'
       );
     }
 
@@ -146,8 +155,8 @@ export async function requestComputerMove(
 }
 
 /**
- * Notifies the backend to reset or restart the current game.
- * Proposed endpoint: POST /api/v1/game/restart
+ * Requests a fresh starting position from the backend.
+ * Endpoint: POST /api/v1/game/restart
  */
 export async function restartGame(
   payload: RestartGameRequest
@@ -157,7 +166,7 @@ export async function restartGame(
       '/api/v1/game/restart',
       payload
     );
-    if (!data || typeof data !== 'object') {
+    if (!data || typeof data.fen !== 'string') {
       throw new ChessApiError('Invalid restart response received from backend.');
     }
     return data;

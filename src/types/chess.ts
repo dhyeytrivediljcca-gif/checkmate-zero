@@ -14,7 +14,7 @@ export type GameStatus =
 
 export type GameWinner = 'human' | 'computer' | 'draw' | null;
 
-export type BackendHealthState = 'checking' | 'online' | 'offline';
+export type BackendHealthState = 'checking' | 'online' | 'degraded' | 'offline';
 
 export interface DifficultyOption {
   id: DifficultyLevel;
@@ -62,43 +62,47 @@ export interface GameResult {
 /* Backend API Contract Types (FastAPI + Stockfish)                           */
 /* -------------------------------------------------------------------------- */
 
+export type BackendTurnColor = 'white' | 'black';
+
 export interface StartGameRequest {
   difficulty: DifficultyLevel;
-  player_color?: 'w' | 'b';
+  player_color?: BackendTurnColor;
 }
 
 export interface StartGameResponse {
-  game_id?: string;
-  fen?: string;
-  status?: string;
-  difficulty?: DifficultyLevel;
+  fen: string;
+  computer_move: string | null;
+  status: 'playing' | 'checkmate' | 'stalemate' | 'draw';
+  turn: BackendTurnColor;
+  is_check: boolean;
+  winner: BackendTurnColor | null;
+  termination: string | null;
 }
 
 export interface MoveApiRequest {
+  /** Board FEN immediately BEFORE the human move is applied */
   fen: string;
+  /** Human move in 4- or 5-char UCI notation, e.g. "e2e4" or "e7e8q" */
+  move: string;
   difficulty: DifficultyLevel;
-  game_id?: string;
 }
 
 export interface MoveApiResponse {
-  /** UCI move string from Stockfish, e.g. "e7e5" or "e7e8q" */
-  move: string;
+  human_move: string;
+  computer_move: string | null;
   fen: string;
-  status: string;
+  status: 'playing' | 'checkmate' | 'stalemate' | 'draw';
+  turn: BackendTurnColor;
+  is_check: boolean;
+  winner: BackendTurnColor | null;
+  termination: string | null;
 }
 
-export interface RestartGameRequest {
-  difficulty: DifficultyLevel;
-  game_id?: string;
-}
-
-export interface RestartGameResponse {
-  game_id?: string;
-  fen?: string;
-  status?: string;
-}
+export type RestartGameRequest = StartGameRequest;
+export type RestartGameResponse = StartGameResponse;
 
 export interface HealthApiResponse {
-  status: string;
-  engine?: string;
+  status: 'ok' | 'degraded';
+  engine_available: boolean;
+  engine_name: string | null;
 }

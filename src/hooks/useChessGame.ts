@@ -27,13 +27,18 @@ export interface PendingPromotion {
   to: Square;
 }
 
+interface PendingEngineSubmission {
+  fenBeforeHumanMove: string;
+  humanUciMove: string;
+}
+
 export function useChessGame(initialDifficulty: DifficultyLevel = 'expert') {
   const chessRef = useRef<Chess>(new Chess());
   const sessionTokenRef = useRef<number>(0);
+  const pendingSubmissionRef = useRef<PendingEngineSubmission | null>(null);
 
   const [fen, setFen] = useState<string>(() => chessRef.current.fen());
   const [difficulty, setDifficulty] = useState<DifficultyLevel>(initialDifficulty);
-  const [gameId, setGameId] = useState<string | undefined>(undefined);
 
   const [moves, setMoves] = useState<MoveRecord[]>([]);
   const [lastMoveSquares, setLastMoveSquares] = useState<{
@@ -65,10 +70,12 @@ export function useChessGame(initialDifficulty: DifficultyLevel = 'expert') {
     setBackendHealth('checking');
     try {
       const health = await checkHealth();
-      setBackendHealth('online');
-      if (health.engine) {
-        setBackendEngineLabel(health.engine);
+      if (health.engine_name) {
+        setBackendEngineLabel(health.engine_name);
       }
+      setBackendHealth(
+        health.status === 'ok' && health.engine_available ? 'online' : 'degraded'
+      );
     } catch {
       setBackendHealth('offline');
     }
@@ -77,17 +84,12 @@ export function useChessGame(initialDifficulty: DifficultyLevel = 'expert') {
   const syncStartSession = useCallback(async (targetDifficulty: DifficultyLevel) => {
     setIsStartingSession(true);
     try {
-      const response = await startGameApi({
+      await startGameApi({
         difficulty: targetDifficulty,
-        player_color: 'w',
+        player_color: 'white',
       });
-      setBackendHealth('online');
-      if (response.game_id) {
-        setGameId(response.game_id);
-      }
     } catch {
-      // Backend might be offline while user inspects board; move calls will report full details.
-      setBackendHealth('offline');
+      // Backend might be offline or degraded while user inspects board; move calls report full details.
     } finally {
       setIsStartingSession(false);
     }
@@ -158,7 +160,6 @@ export function useChessGame(initialDifficulty: DifficultyLevel = 'expert') {
       if (evaluation.isGameOver) {
         let winner: GameResult['winner'] = 'draw';
         if (evaluation.status === 'checkmate') {
-          // If it's White's turn in checkmate, Black (computer) delivered checkmate.
           winner = chess.turn() === 'w' ? 'computer' : 'human';
         }
 
@@ -178,7 +179,7 @@ export function useChessGame(initialDifficulty: DifficultyLevel = 'expert') {
 
   const fetchAndApplyComputerMove = useCallback(
     async (
-      currentFen: string,
+      submission: PendingEngineSubmission,
       currentMoves: MoveRecord[],
       activeToken: number,
       targetDifficulty: DifficultyLevel
@@ -189,9 +190,9 @@ export function useChessGame(initialDifficulty: DifficultyLevel = 'expert') {
 
       try {
         const response = await requestComputerMove({
-          fen: currentFen,
+          fen: submission.fenBeforeHumanMove,
+          move: submission.humanUciMove,
           difficulty: targetDifficulty,
-          game_id: gameId,
         });
 
         // Ignore stale response if game was restarted/resigned/undone while waiting
@@ -199,12 +200,19 @@ export function useChessGame(initialDifficulty: DifficultyLevel = 'expert') {
           return;
         }
 
+        pendingSubmissionRef.current = null;
         setBackendHealth('online');
 
-        const parsed = parseUciMove(response.move);
+        if (!response.computer_move) {
+          // Backend reports game ended immediately on the human move
+          finalizePositionEvaluation(chessRef.current, currentMoves);
+          return;
+        }
+
+        const parsed = parseUciMove(response.computer_move);
         if (!parsed) {
           throw new ChessApiError(
-            `Backend returned unrecognized UCI move "${response.move}".`
+            `Backend returned unrecognized UCI move "${response.computer_move}".`
           );
         }
 
@@ -217,7 +225,7 @@ export function useChessGame(initialDifficulty: DifficultyLevel = 'expert') {
 
         if (!applied) {
           throw new ChessApiError(
-            `Backend move "${response.move}" is illegal for the current position.`
+            `Backend move "${response.computer_move}" is illegal for the current position.`
           );
         }
 
@@ -252,8 +260,12 @@ export function useChessGame(initialDifficulty: DifficultyLevel = 'expert') {
             ? error.message
             : 'Unable to communicate with Stockfish backend.';
         setApiError(message);
-        if (error instanceof ChessApiError && error.isNetworkError) {
-          setBackendHealth('offline');
+        if (error instanceof ChessApiError) {
+          if (error.isNetworkError) {
+            setBackendHealth('offline');
+          } else if (error.statusCode === 503) {
+            setBackendHealth('degraded');
+          }
         }
         setStatusMessage('Waiting for engine response — retry or undo');
       } finally {
@@ -262,7 +274,7 @@ export function useChessGame(initialDifficulty: DifficultyLevel = 'expert') {
         }
       }
     },
-    [finalizePositionEvaluation, gameId]
+    [finalizePositionEvaluation]
   );
 
   const commitHumanMove = useCallback(
@@ -276,6 +288,8 @@ export function useChessGame(initialDifficulty: DifficultyLevel = 'expert') {
         return false;
       }
 
+      const fenBeforeHumanMove = chess.fen();
+
       try {
         const applied = chess.move({
           from,
@@ -288,6 +302,7 @@ export function useChessGame(initialDifficulty: DifficultyLevel = 'expert') {
         }
 
         const newFen = chess.fen();
+        const humanUciMove = `${applied.from}${applied.to}${applied.promotion ?? ''}`;
         const humanRecord: MoveRecord = {
           ply: moves.length + 1,
           moveNumber: Math.floor(moves.length / 2) + 1,
@@ -308,8 +323,20 @@ export function useChessGame(initialDifficulty: DifficultyLevel = 'expert') {
 
         const ended = finalizePositionEvaluation(chess, nextMoves);
         if (!ended) {
+          const submission: PendingEngineSubmission = {
+            fenBeforeHumanMove,
+            humanUciMove,
+          };
+          pendingSubmissionRef.current = submission;
           const activeToken = sessionTokenRef.current;
-          void fetchAndApplyComputerMove(newFen, nextMoves, activeToken, difficulty);
+          void fetchAndApplyComputerMove(
+            submission,
+            nextMoves,
+            activeToken,
+            difficulty
+          );
+        } else {
+          pendingSubmissionRef.current = null;
         }
 
         return true;
@@ -378,14 +405,11 @@ export function useChessGame(initialDifficulty: DifficultyLevel = 'expert') {
   const retryComputerMove = useCallback(() => {
     if (isGameOver || isComputerThinking) return;
     if (chessRef.current.turn() !== 'b') return;
+    const submission = pendingSubmissionRef.current;
+    if (!submission) return;
 
     const activeToken = sessionTokenRef.current;
-    void fetchAndApplyComputerMove(
-      chessRef.current.fen(),
-      moves,
-      activeToken,
-      difficulty
-    );
+    void fetchAndApplyComputerMove(submission, moves, activeToken, difficulty);
   }, [difficulty, fetchAndApplyComputerMove, isComputerThinking, isGameOver, moves]);
 
   const undoLastTurn = useCallback(() => {
@@ -394,10 +418,9 @@ export function useChessGame(initialDifficulty: DifficultyLevel = 'expert') {
     }
 
     sessionTokenRef.current += 1;
+    pendingSubmissionRef.current = null;
 
     const chess = chessRef.current;
-    // If it's currently Black's turn (e.g. engine errored or human won), undo 1 ply.
-    // If it's White's turn, undo Black's reply + White's move (2 plies) so human can replay.
     const pliesToUndo = chess.turn() === 'b' ? 1 : Math.min(2, moves.length);
 
     for (let i = 0; i < pliesToUndo; i += 1) {
@@ -426,6 +449,7 @@ export function useChessGame(initialDifficulty: DifficultyLevel = 'expert') {
     async (overrideDifficulty?: DifficultyLevel) => {
       const nextDifficulty = overrideDifficulty ?? difficulty;
       sessionTokenRef.current += 1;
+      pendingSubmissionRef.current = null;
 
       const freshChess = new Chess();
       chessRef.current = freshChess;
@@ -448,25 +472,23 @@ export function useChessGame(initialDifficulty: DifficultyLevel = 'expert') {
       }
 
       try {
-        const res = await restartGameApi({
+        await restartGameApi({
           difficulty: nextDifficulty,
-          game_id: gameId,
+          player_color: 'white',
         });
-        setBackendHealth('online');
-        if (res.game_id) {
-          setGameId(res.game_id);
-        }
+        void verifyBackendHealth();
       } catch {
         setBackendHealth('offline');
       }
     },
-    [difficulty, gameId]
+    [difficulty, verifyBackendHealth]
   );
 
   const resignMatch = useCallback(() => {
     if (isGameOver) return;
 
     sessionTokenRef.current += 1;
+    pendingSubmissionRef.current = null;
     setIsComputerThinking(false);
     setPendingPromotion(null);
     setGameStatus('resigned');
@@ -489,7 +511,10 @@ export function useChessGame(initialDifficulty: DifficultyLevel = 'expert') {
 
   const canUndo = !isComputerThinking && moves.length > 0 && !isGameOver;
   const isWaitingEngineRetry =
-    !isComputerThinking && !isGameOver && chessRef.current.turn() === 'b';
+    !isComputerThinking &&
+    !isGameOver &&
+    chessRef.current.turn() === 'b' &&
+    pendingSubmissionRef.current !== null;
 
   return {
     fen,
